@@ -26,7 +26,7 @@ trait AppendsAttributesToResults
      * `?include=posts&append=posts.excerpt` appends `excerpt` to every loaded post.
      * Without a call to `allowedAppends()` the requested appends are ignored.
      *
-     * @param Collection<int, Model> $results
+     * @param  Collection<int, Model>  $results
      * @return Collection<int, Model>
      */
     protected function addAppendsToResults(Collection $results): Collection
@@ -42,7 +42,7 @@ trait AppendsAttributesToResults
      * The models an append belongs to: the results themselves, or for `posts.excerpt` the
      * models of their `posts` relation. A relation that was not loaded is not loaded for it.
      *
-     * @param Collection<int, Model> $results
+     * @param  Collection<int, Model>  $results
      * @return Collection<int, Model>
      */
     protected function modelsToAppendTo(Collection $results, string $append): Collection
