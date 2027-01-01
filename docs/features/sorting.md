@@ -7,6 +7,8 @@ The `sort` query parameter is used to determine by which property the results co
 
 All sorts have to be explicitly allowed using the `allowedSorts()` method. The `allowedSorts` method takes column names as strings or instances of `AllowedSort`.
 
+Nested array values in `sort` are ignored while valid sibling sorts are still applied. If no usable sorts remain, the configured default sorts apply.
+
 For more advanced use cases, [custom sorts](#content-custom-sorts) can be used.
 
 ## Basic usage
@@ -89,6 +91,9 @@ You can specify custom sorting methods using the `AllowedSort::custom()` method.
 For example sorting by string column length:
 
 ```php
+/**
+ * @implements \Spatie\QueryBuilder\Sorts\Sort<\Illuminate\Database\Eloquent\Model>
+ */
 class StringLengthSort implements \Spatie\QueryBuilder\Sorts\Sort
 {
     public function __invoke(Builder $query, bool $descending, string $property)

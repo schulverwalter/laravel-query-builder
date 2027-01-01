@@ -19,10 +19,14 @@ use Spatie\QueryBuilder\Filters\FiltersPartial;
 use Spatie\QueryBuilder\Filters\FiltersScope;
 use Spatie\QueryBuilder\Filters\FiltersTrashed;
 
+/**
+ * @consistent-constructor
+ */
 class AllowedFilter
 {
     protected string $internalName;
 
+    /** @var Collection<array-key, mixed> */
     protected Collection $ignored;
 
     protected mixed $default = null;
@@ -33,6 +37,9 @@ class AllowedFilter
 
     protected ?string $arrayValueDelimiter = null;
 
+    /**
+     * @param  Filter<*>  $filterClass
+     */
     public function __construct(
         protected string $name,
         protected Filter $filterClass,
@@ -43,6 +50,9 @@ class AllowedFilter
         $this->internalName = $internalName ?? $name;
     }
 
+    /**
+     * @param  QueryBuilder<*>  $query
+     */
     public function filter(QueryBuilder $query, mixed $value): void
     {
         $this->applyTo($query->getEloquentBuilder(), $value);
@@ -54,6 +64,10 @@ class AllowedFilter
     public function applyTo(Builder $builder, mixed $value): void
     {
         $value = $this->splitFilterValue($value);
+
+        if ($this->containsOnlyIgnoredValues($value)) {
+            return;
+        }
 
         $valueToFilter = $this->resolveValueForFiltering($value);
 
@@ -106,6 +120,11 @@ class AllowedFilter
         return new static($name, new FiltersScope, $internalName);
     }
 
+    /**
+     * @template TModel of Model
+     *
+     * @param  callable(Builder<TModel>, mixed, string): mixed  $callback
+     */
     public static function callback(string $name, callable $callback, ?string $internalName = null): static
     {
         return new static($name, new FiltersCallback($callback), $internalName);
@@ -116,6 +135,9 @@ class AllowedFilter
         return new static($name, new FiltersTrashed, $internalName);
     }
 
+    /**
+     * @param  Filter<*>  $filterClass
+     */
     public static function custom(string $name, Filter $filterClass, ?string $internalName = null): static
     {
         return new static($name, $filterClass, $internalName);
@@ -132,7 +154,7 @@ class AllowedFilter
     }
 
     /**
-     * @param  AllowedFilter[]  $members
+     * @param  array<int, AllowedFilter>  $members
      */
     public static function groupOr(string $name, array $members): static
     {
@@ -140,13 +162,16 @@ class AllowedFilter
     }
 
     /**
-     * @param  AllowedFilter[]  $members
+     * @param  array<int, AllowedFilter>  $members
      */
     public static function groupAnd(string $name, array $members): static
     {
         return new static($name, new FiltersGroup('and', $members));
     }
 
+    /**
+     * @return Filter<*>
+     */
     public function getFilterClass(): Filter
     {
         return $this->filterClass;
@@ -171,6 +196,9 @@ class AllowedFilter
         return $this;
     }
 
+    /**
+     * @return array<array-key, mixed>
+     */
     public function getIgnored(): array
     {
         return $this->ignored->toArray();
@@ -213,7 +241,7 @@ class AllowedFilter
     public function unsetDefault(): static
     {
         $this->hasDefault = false;
-        unset($this->default);
+        $this->default = null;
 
         return $this;
     }
@@ -243,13 +271,58 @@ class AllowedFilter
 
     protected function resolveValueForFiltering(mixed $value): mixed
     {
-        if (is_array($value)) {
-            $remainingProperties = array_map([$this, 'resolveValueForFiltering'], $value);
-
-            return ! empty($remainingProperties) ? $remainingProperties : null;
+        if (! is_array($value)) {
+            return ! $this->isIgnored($value) ? $value : null;
         }
 
-        return ! $this->ignored->contains($value) ? $value : null;
+        $remainingProperties = [];
+
+        foreach ($value as $key => $item) {
+            if (is_array($item)) {
+                $resolvedItem = $this->resolveValueForFiltering($item);
+
+                if (! is_null($resolvedItem)) {
+                    $remainingProperties[$key] = $resolvedItem;
+                }
+
+                continue;
+            }
+
+            if (! $this->isIgnored($item)) {
+                $remainingProperties[$key] = $item;
+            }
+        }
+
+        if ($remainingProperties === []) {
+            return null;
+        }
+
+        return array_is_list($value) ? array_values($remainingProperties) : $remainingProperties;
+    }
+
+    protected function isIgnored(mixed $value): bool
+    {
+        if (! is_bool($value)) {
+            return $this->ignored->contains($value);
+        }
+
+        return $this->ignored->containsStrict($value)
+            || $this->ignored->containsStrict($value ? 'true' : 'false');
+    }
+
+    protected function containsOnlyIgnoredValues(mixed $value): bool
+    {
+        if (! is_array($value)) {
+            return $this->isIgnored($value);
+        }
+
+        foreach ($value as $item) {
+            if (! $this->containsOnlyIgnoredValues($item)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     protected function filterValueSplittingDisabled(): bool

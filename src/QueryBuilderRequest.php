@@ -6,6 +6,9 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
+/**
+ * @consistent-constructor
+ */
 class QueryBuilderRequest extends Request
 {
     public static function fromRequest(Request $request): static
@@ -14,12 +17,12 @@ class QueryBuilderRequest extends Request
     }
 
     /**
-     * @return array<mixed>
+     * @return array<array-key, mixed>
      */
     protected function toParameterArray(mixed $parts): array
     {
         if (is_array($parts)) {
-            return $parts;
+            return array_filter($parts, fn (mixed $part) => is_scalar($part));
         }
 
         if (is_null($parts) || $parts === '') {
@@ -35,6 +38,9 @@ class QueryBuilderRequest extends Request
         return explode($delimiter, (string) $parts);
     }
 
+    /**
+     * @return Collection<array-key, string>
+     */
     public function includes(): Collection
     {
         $includeParameterName = config('query-builder.parameters.include', 'include');
@@ -44,6 +50,9 @@ class QueryBuilderRequest extends Request
         return collect($this->toParameterArray($includeParts))->filter();
     }
 
+    /**
+     * @return Collection<array-key, string>
+     */
     public function appends(): Collection
     {
         $appendParameterName = config('query-builder.parameters.append', 'append');
@@ -53,12 +62,15 @@ class QueryBuilderRequest extends Request
         return collect($this->toParameterArray($appendParts))->filter();
     }
 
+    /**
+     * @return Collection<string, non-empty-array<array-key, string>>
+     */
     public function fields(): Collection
     {
         $fieldsParameterName = config('query-builder.parameters.fields', 'fields');
         $fieldsData = $this->getRequestData($fieldsParameterName);
 
-        $fieldsPerTable = collect($this->toParameterArray($fieldsData));
+        $fieldsPerTable = collect(is_array($fieldsData) ? $fieldsData : $this->toParameterArray($fieldsData));
 
         if ($fieldsPerTable->isEmpty()) {
             return collect();
@@ -66,18 +78,26 @@ class QueryBuilderRequest extends Request
 
         $fields = [];
 
-        $fieldsPerTable->each(function ($tableFields, $model) use (&$fields) {
-            if (is_numeric($model)) {
-                $model = Str::contains($tableFields, '.') ? Str::beforeLast($tableFields, '.') : '_';
+        $fieldsPerTable->each(function (mixed $tableFields, mixed $model) use (&$fields) {
+            if (is_numeric($model) && ! is_scalar($tableFields)) {
+                return;
             }
 
-            if (! isset($fields[$model])) {
-                $fields[$model] = [];
+            if (is_numeric($model)) {
+                $model = Str::contains($tableFields, '.') ? Str::beforeLast($tableFields, '.') : '_';
             }
 
             $tableFields = array_map(function (string $field) {
                 return Str::afterLast($field, '.');
             }, $this->toParameterArray($tableFields));
+
+            if ($tableFields === []) {
+                return;
+            }
+
+            if (! isset($fields[$model])) {
+                $fields[$model] = [];
+            }
 
             $fields[$model] = array_merge($fields[$model], $tableFields);
         });
@@ -85,6 +105,9 @@ class QueryBuilderRequest extends Request
         return collect($fields);
     }
 
+    /**
+     * @return Collection<array-key, string>
+     */
     public function sorts(): Collection
     {
         $sortParameterName = config('query-builder.parameters.sort', 'sort');
@@ -94,6 +117,9 @@ class QueryBuilderRequest extends Request
         return collect($this->toParameterArray($sortParts))->filter();
     }
 
+    /**
+     * @return Collection<array-key, mixed>
+     */
     public function filters(): Collection
     {
         $filterParameterName = config('query-builder.parameters.filter', 'filter');
@@ -104,11 +130,10 @@ class QueryBuilderRequest extends Request
             return collect();
         }
 
+        /** @var iterable<array-key, mixed> $filterParts */
         $filters = collect($filterParts);
 
-        return $filters->map(function ($value) {
-            return $this->getFilterValue($value);
-        });
+        return $filters->map(fn (mixed $value): mixed => $this->getFilterValue($value));
     }
 
     protected function getFilterValue(mixed $value): mixed
@@ -118,9 +143,7 @@ class QueryBuilderRequest extends Request
         }
 
         if (is_array($value)) {
-            return collect($value)->map(function ($valueValue) {
-                return $this->getFilterValue($valueValue);
-            })->all();
+            return array_map(fn (mixed $nestedValue): mixed => $this->getFilterValue($nestedValue), $value);
         }
 
         if ($value === 'true') {

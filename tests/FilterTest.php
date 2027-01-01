@@ -9,6 +9,7 @@ use Pest\Expectation;
 use Spatie\QueryBuilder\AllowedFilter;
 use Spatie\QueryBuilder\Enums\FilterOperator;
 use Spatie\QueryBuilder\Exceptions\InvalidFilterQuery;
+use Spatie\QueryBuilder\Exceptions\InvalidFilterValue;
 use Spatie\QueryBuilder\Filters\Filter as CustomFilter;
 use Spatie\QueryBuilder\Filters\Filter as FilterInterface;
 use Spatie\QueryBuilder\Filters\FiltersExact;
@@ -95,6 +96,23 @@ it('can filter results based on the partial existence of a property in an array'
     expect($results->pluck('id')->all())->toEqual([$model1->id, $model2->id]);
 });
 
+it('ignores malformed related partial filter values and preserves valid siblings', function (array $value, array $expectedIds) {
+    $this->models->first()->relatedModels()->create(['name' => 'Room0']);
+    $this->models->get(1)->relatedModels()->create(['name' => 'Other']);
+
+    $results = createQueryFromFilterRequest(['relatedModels.name' => $value])
+        ->allowedFilters(AllowedFilter::partial('relatedModels.name'))
+        ->orderBy('id')
+        ->get();
+
+    expect($results->modelKeys())->toBe($expectedIds);
+})->with([
+    'malformed only' => [[['x' => 1]], [1, 2, 3, 4, 5]],
+    'valid sibling' => [[['x' => 1], 'Other'], [2]],
+    'numeric zero sibling' => [[['x' => 1], 0], [1]],
+    'empty values' => [['', null, false], [1, 2, 3, 4, 5]],
+]);
+
 it('can filter models and return an empty collection', function () {
     $models = createQueryFromFilterRequest([
         'name' => 'None existing first name',
@@ -161,6 +179,23 @@ it('can filter results based on the existence of a property in an array', functi
 
     expect($results)->toHaveCount(2);
     expect($results->pluck('id')->all())->toEqual([1, 2]);
+});
+
+it('builds a partial filter with many values in linear time', function () {
+    $value = implode(',', array_map(fn (int $i) => "value{$i}", range(1, 20000)));
+
+    $start = hrtime(true);
+
+    $query = createQueryFromFilterRequest(['name' => $value])
+        ->allowedFilters('name')
+        ->where('id', '>', 0);
+
+    $elapsedSeconds = (hrtime(true) - $start) / 1e9;
+
+    expect($query->getBindings())->toHaveCount(20001)
+        ->and($query->getBindings()[19999])->toBe('%value20000%')
+        ->and($query->getBindings()[20000])->toBe(0)
+        ->and($elapsedSeconds)->toBeLessThan(2);
 });
 
 it('ignores empty values in an array partial filter', function () {
@@ -418,6 +453,23 @@ it('can filter results by regular and type hinted scope', function () {
     expect($modelsResult)->toHaveCount(1);
 });
 
+it('throws an invalid filter value exception when a type hinted scope value is missing', function () {
+    createQueryFromFilterRequest(['named_user' => 'John Testing Doe'])
+        ->allowedFilters(AllowedFilter::scope('named_user'))
+        ->get();
+})->throws(InvalidFilterValue::class);
+
+it('resolves the model after a scalar scope parameter', function () {
+    $matchingModel = TestModel::create(['name' => 'John Testing Doe']);
+    TestModel::create(['name' => 'John Testing Doe']);
+
+    $models = createQueryFromFilterRequest(['named_user' => ['John Testing Doe', $matchingModel->id]])
+        ->allowedFilters(AllowedFilter::scope('named_user'))
+        ->get();
+
+    expect($models->modelKeys())->toBe([$matchingModel->id]);
+});
+
 it('can filter results by scope with multiple parameters', function () {
     Carbon::setTestNow(Carbon::parse('2016-05-05'));
 
@@ -632,6 +684,194 @@ it('should apply the filter on the subset of allowed values regardless of the ke
         ->get();
 
     expect($models)->toHaveCount(1);
+});
+
+it('should remove ignored values from a multi value filter instead of replacing them with null', function () {
+    $query = createQueryFromFilterRequest([
+        'name' => 'John Doe,John Deer',
+    ])
+        ->allowedFilters(AllowedFilter::exact('name')->ignore('John Doe'));
+
+    expect($query->toSql())->toContain('in (?)')
+        ->and($query->getBindings())->toEqual(['John Deer']);
+});
+
+it('should not apply a filter when every value of a multi value filter is ignored', function () {
+    $query = createQueryFromFilterRequest([
+        'name' => ',,',
+    ])
+        ->allowedFilters(AllowedFilter::exact('name')->ignore(''));
+
+    expect($query->toSql())->not->toContain('where')
+        ->and($query->get())->toHaveCount(TestModel::count());
+});
+
+it('should not apply a nullable filter when the supplied scalar value is ignored', function () {
+    $query = createQueryFromFilterRequest([
+        'name' => 'John Doe',
+    ])
+        ->allowedFilters(AllowedFilter::exact('name')->ignore('John Doe')->nullable());
+
+    expect($query->toSql())->not->toContain('where');
+});
+
+it('should not apply a nullable filter when null is ignored', function () {
+    $query = createQueryFromFilterRequest([
+        'name' => null,
+    ])
+        ->allowedFilters(AllowedFilter::exact('name')->ignore(null)->nullable());
+
+    expect($query->toSql())->not->toContain('where');
+});
+
+it('does not take a boolean filter value for an ignored null, empty string or other string', function (string $requestValue, bool $expected, mixed $ignored) {
+    $query = createQueryFromFilterRequest([
+        'name' => $requestValue,
+    ])
+        ->allowedFilters(AllowedFilter::exact('name')->ignore($ignored));
+
+    expect($query->toSql())->toContain('where')
+        ->and($query->getBindings())->toEqual([$expected]);
+})->with([
+    'false with null ignored' => ['false', false, null],
+    'false with an empty string ignored' => ['false', false, ''],
+    'true with a string ignored' => ['true', true, 'any'],
+]);
+
+it('ignores true and false given as strings', function (string $requestValue) {
+    $query = createQueryFromFilterRequest([
+        'name' => $requestValue,
+    ])
+        ->allowedFilters(AllowedFilter::exact('name')->ignore('true', 'false'));
+
+    expect($query->toSql())->not->toContain('where');
+})->with(['true', 'false']);
+
+it('matches ignored request and default values without coercing booleans', function (mixed $value, array $ignored, array $expectedValues, bool $useDefault) {
+    $receivedValues = [];
+
+    $filter = AllowedFilter::callback('conditions', function ($query, $value) use (&$receivedValues) {
+        $receivedValues[] = $value;
+    })->ignore($ignored)->nullable();
+
+    if ($useDefault) {
+        $filter->default($value);
+    }
+
+    createQueryFromFilterRequest($useDefault ? [] : ['conditions' => $value])
+        ->allowedFilters($filter);
+
+    expect($receivedValues)->toBe($expectedValues);
+})->with([
+    'false survives null and empty string' => [false, [null, ''], [false]],
+    'true survives unrelated strings' => [true, ['any'], [true]],
+    'false survives numeric zero' => [false, [0, '0'], [false]],
+    'true survives numeric one' => [true, [1, '1'], [true]],
+    'false is explicitly ignored' => [false, [false], []],
+    'true is explicitly ignored' => [true, [true], []],
+    'false matches its string' => [false, ['false'], []],
+    'true matches its string' => [true, ['true'], []],
+    'opposite boolean is retained' => [false, [true, 'true'], [false]],
+    'list removes only ignored values' => [[false, null, true, 'any'], [null, 'any'], [[false, true]]],
+    'list of ignored booleans is skipped' => [[false, true], ['false', true], []],
+    'nested arrays preserve keys and boolean values' => [
+        ['keep' => ['inactive' => false, 'active' => true, 'skip' => 'any'], 'skip' => ['any']],
+        ['any'],
+        [['keep' => ['inactive' => false, 'active' => true]]],
+    ],
+    'numeric strings still match loosely' => ['6', [6], []],
+    'non-boolean strings still match ignored booleans loosely' => ['any', [true], []],
+    'numeric values still match ignored booleans loosely' => [0, [false], []],
+    'null still matches ignored false loosely' => [null, [false], []],
+    'comma-separated strings still match loosely after splitting' => ['6,7', [6], [['7']]],
+])->with(['request' => false, 'default' => true]);
+
+it('filters boolean records when unrelated values are ignored', function (string $requestValue, mixed $ignored, bool $expected) {
+    TestModel::query()->update(['is_visible' => ! $expected]);
+    $matchingModel = TestModel::factory()->create(['is_visible' => $expected]);
+
+    $models = createQueryFromFilterRequest(['is_visible' => $requestValue])
+        ->allowedFilters(AllowedFilter::exact('is_visible')->ignore($ignored)->default(! $expected))
+        ->get();
+
+    expect($models->modelKeys())->toBe([$matchingModel->id]);
+})->with([
+    'inactive with null ignored' => ['false', null, false],
+    'inactive with empty string ignored' => ['false', '', false],
+    'active with unrelated string ignored' => ['true', 'any', true],
+]);
+
+it('should not apply a nullable filter when every value of a multi value filter is ignored', function () {
+    $query = createQueryFromFilterRequest([
+        'name' => 'John Doe,John Doe',
+    ])
+        ->allowedFilters(AllowedFilter::exact('name')->ignore('John Doe')->nullable());
+
+    expect($query->toSql())->not->toContain('where');
+});
+
+it('should apply the filter on the subset of allowed values regardless of the values order', function () {
+    TestModel::create(['name' => 'Tom']);
+    TestModel::create(['name' => 'Jim']);
+
+    $bindingsForFirstOrder = createQueryFromFilterRequest([
+        'name' => 'Tom,Jim',
+    ])
+        ->allowedFilters(AllowedFilter::exact('name')->ignore('Tom'))
+        ->getBindings();
+
+    $bindingsForSecondOrder = createQueryFromFilterRequest([
+        'name' => 'Jim,Tom',
+    ])
+        ->allowedFilters(AllowedFilter::exact('name')->ignore('Tom'))
+        ->getBindings();
+
+    expect($bindingsForFirstOrder)->toEqual(['Jim'])
+        ->and($bindingsForSecondOrder)->toEqual(['Jim']);
+});
+
+it('should remove ignored values from a nested array filter value', function () {
+    $receivedValue = null;
+
+    createQueryFromFilterRequest([
+        'conditions' => [
+            ['John Doe', 'John Deer'],
+            ['John Doe'],
+        ],
+    ])
+        ->allowedFilters(
+            AllowedFilter::callback('conditions', function ($query, $value) use (&$receivedValue) {
+                $receivedValue = $value;
+            })->ignore('John Doe')
+        )
+        ->get();
+
+    expect($receivedValue)->toEqual([['John Deer']]);
+});
+
+it('should keep the keys of an associative filter value when removing ignored values', function () {
+    $receivedValue = null;
+
+    createQueryFromFilterRequest([
+        'created_between' => ['start' => '2016-01-01', 'end' => 'ignore_me'],
+    ])
+        ->allowedFilters(
+            AllowedFilter::callback('created_between', function ($query, $value) use (&$receivedValue) {
+                $receivedValue = $value;
+            })->ignore('ignore_me')
+        )
+        ->get();
+
+    expect($receivedValue)->toEqual(['start' => '2016-01-01']);
+});
+
+it('should keep null values inside an array filter value for a nullable filter', function () {
+    $query = createQueryFromFilterRequest([
+        'name' => [null, 'John Deer'],
+    ])
+        ->allowedFilters(AllowedFilter::exact('name')->nullable());
+
+    expect($query->getBindings())->toEqual([null, 'John Deer']);
 });
 
 it('can take an argument for custom column name resolution', function () {
@@ -1075,6 +1315,25 @@ it('can filter salary with dynamic array operator filter', function () {
     expect($results)->toHaveCount(2);
 });
 
+it('can filter with dynamic operator filter when value contains an equals sign', function (string $filterValue, string $name) {
+    TestModel::create(['name' => $name]);
+    TestModel::create(['name' => substr($name, 1)]);
+
+    $results = createQueryFromFilterRequest([
+        'name' => $filterValue,
+    ])
+        ->allowedFilters(AllowedFilter::operator('name', FilterOperator::DYNAMIC))
+        ->get();
+
+    expect($results)->toHaveCount(1);
+    expect($results->first()->name)->toBe($name);
+})->with([
+    'implicit equality' => ['key=value', 'key=value'],
+    'explicit equality' => ['=key=value', 'key=value'],
+    'base64 padding' => ['a2V5==', 'a2V5=='],
+    'URL query string' => ['https://example.com?key=value', 'https://example.com?key=value'],
+]);
+
 it('can filter with nullable operator filter when value is null', function () {
     TestModel::create(['name' => null, 'salary' => 1000]);
     TestModel::create(['name' => 'John', 'salary' => 2000]);
@@ -1139,3 +1398,50 @@ it('throws RelationNotFoundException when the relation method exists but does no
         ->allowedFilters(AllowedFilter::belongsTo('author', 'nonRelationMethod'))
         ->get();
 })->throws(RelationNotFoundException::class);
+
+it('resolves model bindings on the related model for nested scope filters', function () {
+    $parent = TestModel::create(['name' => 'parent']);
+    $relatedModel = $parent->relatedModels()->create(['name' => 'related']);
+    $matchingModel = $relatedModel->nestedRelatedModels()->create(['name' => 'matching']);
+    $parent->relatedModels()->create(['name' => 'other'])
+        ->nestedRelatedModels()->create(['name' => 'other']);
+
+    $models = createQueryFromFilterRequest(['relatedModel.matching' => $relatedModel->id], NestedRelatedModel::class)
+        ->allowedFilters(AllowedFilter::scope('relatedModel.matching'))
+        ->get();
+
+    expect($models->modelKeys())->toBe([$matchingModel->id]);
+});
+
+it('rejects missing model bindings on nested scope filters', function () {
+    createQueryFromFilterRequest(['relatedModel.matching' => 999], NestedRelatedModel::class)
+        ->allowedFilters(AllowedFilter::scope('relatedModel.matching'))
+        ->get();
+})->throws(InvalidFilterValue::class);
+
+it('resolves matching scope names on the related model instead of the parent', function () {
+    $model = TestModel::create(['name' => 'parent']);
+    $related = $model->relatedModels()->create(['name' => 'related']);
+    TestModel::create(['name' => 'other'])->relatedModels()->create(['name' => 'other']);
+
+    $models = createQueryFromFilterRequest(['relatedModels.matching' => $related->id])
+        ->allowedFilters(AllowedFilter::scope('relatedModels.matching'))
+        ->get();
+
+    expect($models->modelKeys())->toBe([$model->id]);
+});
+
+it('resolves model bindings on deeply nested relation scopes', function () {
+    $model = TestModel::create(['name' => 'parent']);
+    $related = $model->relatedModels()->create(['name' => 'related']);
+    $related->nestedRelatedModels()->create(['name' => 'nested']);
+    TestModel::create(['name' => 'other'])
+        ->relatedModels()->create(['name' => 'other'])
+        ->nestedRelatedModels()->create(['name' => 'other nested']);
+
+    $models = createQueryFromFilterRequest(['relatedModels.nestedRelatedModels.relatedModel.matching' => $related->id])
+        ->allowedFilters(AllowedFilter::scope('relatedModels.nestedRelatedModels.relatedModel.matching'))
+        ->get();
+
+    expect($models->modelKeys())->toBe([$model->id]);
+});
