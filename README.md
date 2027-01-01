@@ -171,7 +171,7 @@ The names configured in `global_filters` are always merged into the allowed filt
 
 ## Support us
 
-[<img src="https://github-ads.s3.eu-central-1.amazonaws.com/laravel-query-builder.jpg?t=1" width="419px" />](https://spatie.be/github-ad-click/laravel-query-builder)
+[<img src="https://spatie.be/github-ad-image/laravel-query-builder.jpg" width="419px" />](https://spatie.be/github-ad-click/laravel-query-builder)
 
 We invest a lot of resources into creating [best in class open source packages](https://spatie.be/open-source). You can support us by [buying one of our paid products](https://spatie.be/open-source/support-us).
 

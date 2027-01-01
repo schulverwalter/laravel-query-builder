@@ -6,6 +6,8 @@ weight: 3
 The `include` query parameter will load any Eloquent relation or relation count on the resulting models.
 All includes must be explicitly allowed using `allowedIncludes()`. This method takes relationship names or `AllowedInclude` instances as arguments.
 
+Nested array values in `include` are ignored while valid sibling includes are still loaded. Unsupported values do not bypass validation of the remaining include names.
+
 ## Basic usage
 
 ```php
@@ -178,8 +180,12 @@ For example:
 ```php
 use Spatie\QueryBuilder\Includes\IncludeInterface;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use App\Models\Post;
 
+/**
+ * @implements IncludeInterface<Model>
+ */
 class AggregateInclude implements IncludeInterface
 {
     protected string $column;
@@ -239,3 +245,5 @@ Relation/include names will be passed from request URL to the query directly. Th
 ## Eloquent API resources
 
 Once the relationships are included, we'd recommend including them in your response by using [Eloquent API resources and conditional relationships](https://laravel.com/docs/master/eloquent-resources#conditional-relationships).
+
+This package also works with Laravel's [JSON:API resources](https://spatie.be/docs/laravel-query-builder/v7/advanced-usage/json-api-resources).

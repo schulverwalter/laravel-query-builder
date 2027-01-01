@@ -28,6 +28,11 @@ class RelatedModel extends Model
         return strrev($this->name);
     }
 
+    public function scopeMatching(Builder $query, self $model): Builder
+    {
+        return $query->whereKey($model->getKey());
+    }
+
     public function scopeNamed(Builder $query, string $name): Builder
     {
         return $query->where('name', $name);

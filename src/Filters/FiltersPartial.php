@@ -3,21 +3,31 @@
 namespace Spatie\QueryBuilder\Filters;
 
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Spatie\QueryBuilder\Filters\Concerns\HandlesRelationConstraints;
 
 /**
- * @template TModelClass of \Illuminate\Database\Eloquent\Model
+ * @template TModel of Model
  *
- * @template-implements Filter<TModelClass>
+ * @implements Filter<TModel>
  */
 class FiltersPartial implements Filter
 {
+    /** @use HandlesRelationConstraints<TModel> */
     use HandlesRelationConstraints;
 
     public function __construct(protected bool $addRelationConstraint = true) {}
 
     public function __invoke(Builder $query, mixed $value, string $property): void
     {
+        if (is_array($value)) {
+            $value = array_filter($value, fn (mixed $item) => is_scalar($item) && $item != '');
+
+            if (count($value) === 0) {
+                return;
+            }
+        }
+
         if ($this->addRelationConstraint && $this->isRelationProperty($query, $property)) {
             $this->withRelationConstraint($query, $value, $property);
 
@@ -28,16 +38,17 @@ class FiltersPartial implements Filter
         $databaseDriver = $this->getDatabaseDriver($query);
 
         if (is_array($value)) {
-            if (count(array_filter($value, fn ($item) => $item != '')) === 0) {
-                return;
+            $sqlParts = [];
+            $allBindings = [];
+
+            foreach ($value as $partialValue) {
+                [$sql, $bindings] = $this->getWhereRawParameters($partialValue, $wrappedProperty, $databaseDriver);
+                $sqlParts[] = $sql;
+                array_push($allBindings, ...$bindings);
             }
 
-            $query->where(function (Builder $query) use ($value, $wrappedProperty, $databaseDriver) {
-                foreach (array_filter($value, fn ($item) => $item != '') as $partialValue) {
-                    [$sql, $bindings] = $this->getWhereRawParameters($partialValue, $wrappedProperty, $databaseDriver);
-                    $query->orWhereRaw($sql, $bindings); /** @phpstan-ignore-line */
-                }
-            });
+            // A single whereRaw call: Laravel re-casts all bindings on every whereRaw call, which made one call per value quadratic.
+            $query->whereRaw('('.implode(' or ', $sqlParts).')', $allBindings);
 
             return;
         }
@@ -46,11 +57,17 @@ class FiltersPartial implements Filter
         $query->whereRaw($sql, $bindings);
     }
 
+    /**
+     * @param  Builder<TModel>  $query
+     */
     protected function getDatabaseDriver(Builder $query): string
     {
         return $query->getConnection()->getDriverName(); /** @phpstan-ignore-line */
     }
 
+    /**
+     * @return array{string, array<int, string>}
+     */
     protected function getWhereRawParameters(mixed $value, string $property, string $driver): array
     {
         $value = mb_strtolower((string) $value, 'UTF8');
