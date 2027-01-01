@@ -59,6 +59,9 @@
         }
     },
     "extra": {
+        "branch-alias": {
+            "dev-main": "7.x-dev"
+        },
         "laravel": {
             "providers": [
                 "Spatie\\QueryBuilder\\QueryBuilderServiceProvider"
