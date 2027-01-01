@@ -63,9 +63,12 @@ trait FiltersQuery
 
         $filterNames = $this->request->filters()->keys();
 
+        /** @var array<int, string> $globalFilters */
+        $globalFilters = config('query-builder.global_filters', []);
+
         $allowedFilterNames = $this->allowedFilters
             ->map(fn (AllowedFilter $allowedFilter) => $allowedFilter->getName())
-            ->merge(config('query-builder.global_filters', []));
+            ->merge($globalFilters);
 
         $diff = $filterNames->diff($allowedFilterNames);
 

@@ -9,6 +9,7 @@ use Spatie\QueryBuilder\Exceptions\InvalidAppendQuery;
 
 trait AppendsAttributesToResults
 {
+    /** @var Collection<array-key, string> */
     protected Collection $allowedAppends;
 
     public function allowedAppends(string ...$appends): static
@@ -23,13 +24,14 @@ trait AppendsAttributesToResults
     /**
      * Appends in dot notation reach the models of a loaded relation, like includes:
      * `?include=posts&append=posts.excerpt` appends `excerpt` to every loaded post.
+     * Without a call to `allowedAppends()` the requested appends are ignored.
      *
      * @param Collection<int, Model> $results
      * @return Collection<int, Model>
      */
     protected function addAppendsToResults(Collection $results): Collection
     {
-        $this->request->appends()->each(function (string $append) use ($results) {
+        $this->request->appends()->intersect($this->allowedAppends ?? [])->each(function (string $append) use ($results) {
             $this->modelsToAppendTo($results, $append)->each->append(Str::afterLast($append, '.'));
         });
 

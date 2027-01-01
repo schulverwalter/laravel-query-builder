@@ -65,6 +65,22 @@ it('guards against invalid appends', function () {
         ->allowedAppends('fullname');
 });
 
+it('ignores requested appends when none are allowed', function () {
+    $query = fn () => createQueryFromAppendRequest('fullname,unknown');
+
+    expect($query()->first()->toArray())->not->toHaveKey('fullname');
+    expect($query()->get()->first()->toArray())->not->toHaveKey('fullname');
+    expect($query()->paginate()->items()[0]->toArray())->not->toHaveKey('fullname');
+});
+
+it('ignores requested appends of an included relation when none are allowed', function () {
+    $model = createQueryFromIncludeAndAppendRequest('relatedModels', 'relatedModels.reversed_name')
+        ->allowedIncludes('relatedModels')
+        ->first();
+
+    expect($model->relatedModels->first()->toArray())->not->toHaveKey('reversed_name');
+});
+
 it('can allow appends by passing multiple arguments', function () {
     $models = createQueryFromAppendRequest('fullname,reversename')
         ->allowedAppends('fullname', 'reversename')

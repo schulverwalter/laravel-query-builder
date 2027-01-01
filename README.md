@@ -132,7 +132,7 @@ $users = QueryBuilder::for(User::class)
 ```
 
 Requesting an attribute that is not listed in `allowedAppends()` throws an
-`InvalidAppendQuery` exception.
+`InvalidAppendQuery` exception. A query without `allowedAppends()` ignores the `append` parameter.
 
 Like includes, appends take dot notation to reach the models of an included relation. A
 relation that was not included is not loaded for an append:
